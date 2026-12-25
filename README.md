@@ -57,7 +57,10 @@ Le correcteur reprend l'approche VISPA Language Services : moteur Hunspell via *
 - Nouveau, ouvrir, enregistrer, enregistrer sous `.docx`
 - Export PDF
 - Gras, italique, souligné, police, taille
-- Alignement gauche, centre, droite, justifié
+- Alignement par liste déroulante : gauche, centre, droite, justifié
+- Colonnes multiples, avec règles et poignées pour ajuster la largeur
+- Listes à puces et listes numérotées
+- Barre de titre VISPA, avec réduire, agrandir et fermer
 - Conservation de la mise en page de section (format, marges) lors d'un aller-retour si elle n'est pas modifiée
 - Orthographe hors ligne avec suggestions
 - Infobulles sur les boutons de la barre d'outils

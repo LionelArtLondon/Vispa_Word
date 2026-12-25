@@ -63,6 +63,9 @@ class PageLayout:
     margin_top_emu: int = 914_400
     margin_bottom_emu: int = 914_400
     sect_pr_xml: str | None = None
+    column_count: int = 1
+    column_gap_emu: int = 457_200
+    column_widths_emu: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -148,6 +151,20 @@ def _layout_from_document(document: Document) -> PageLayout:
     sect_pr = section._sectPr
     if sect_pr is not None:
         layout.sect_pr_xml = etree.tostring(sect_pr, encoding=str)
+        cols = sect_pr.find(qn("w:cols"))
+        if cols is not None:
+            raw_num = cols.get(qn("w:num"))
+            if raw_num:
+                layout.column_count = max(1, int(raw_num))
+            raw_space = cols.get(qn("w:space"))
+            if raw_space:
+                layout.column_gap_emu = int(raw_space) * 635  # twips to EMU
+            widths = []
+            for col in cols.findall(qn("w:col")):
+                raw_w = col.get(qn("w:w"))
+                if raw_w:
+                    widths.append(int(raw_w) * 635)
+            layout.column_widths_emu = widths
     return layout
 
 
@@ -201,19 +218,44 @@ def _write_paragraph(paragraph, model: Paragraph) -> None:
         _apply_run(paragraph, run)
 
 
+def _twips(emu: int) -> str:
+    return str(max(0, int(round(emu / 635))))
+
+
+def _apply_columns(section, layout: PageLayout) -> None:
+    sect_pr = section._sectPr
+    cols = sect_pr.find(qn("w:cols"))
+    if cols is None:
+        cols = etree.SubElement(sect_pr, qn("w:cols"))
+    for child in list(cols):
+        cols.remove(child)
+    count = max(1, int(layout.column_count or 1))
+    cols.set(qn("w:num"), str(count))
+    cols.set(qn("w:space"), _twips(layout.column_gap_emu or 457_200))
+    widths = list(layout.column_widths_emu or [])
+    equal = len(widths) != count
+    cols.set(qn("w:equalWidth"), "1" if equal else "0")
+    if not equal:
+        for index, width in enumerate(widths):
+            col = etree.SubElement(cols, qn("w:col"))
+            col.set(qn("w:w"), _twips(width))
+            if index < count - 1:
+                col.set(qn("w:space"), _twips(layout.column_gap_emu or 457_200))
+    layout.sect_pr_xml = etree.tostring(sect_pr, encoding=str)
+
+
 def _apply_layout(document: Document, layout: PageLayout) -> None:
     if not document.sections:
         return
     section = document.sections[0]
-    if layout.sect_pr_xml:
-        # Keep original section properties (headers, page size, margins, columns).
-        return
-    section.page_width = Emu(layout.width_emu)
-    section.page_height = Emu(layout.height_emu)
-    section.left_margin = Emu(layout.margin_left_emu)
-    section.right_margin = Emu(layout.margin_right_emu)
-    section.top_margin = Emu(layout.margin_top_emu)
-    section.bottom_margin = Emu(layout.margin_bottom_emu)
+    if not layout.sect_pr_xml:
+        section.page_width = Emu(layout.width_emu)
+        section.page_height = Emu(layout.height_emu)
+        section.left_margin = Emu(layout.margin_left_emu)
+        section.right_margin = Emu(layout.margin_right_emu)
+        section.top_margin = Emu(layout.margin_top_emu)
+        section.bottom_margin = Emu(layout.margin_bottom_emu)
+    _apply_columns(section, layout)
 
 
 def save_docx(model: WordDocument, path: str | Path) -> Path:

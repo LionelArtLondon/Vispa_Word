@@ -16,80 +16,110 @@ from vispa_word.document import (
     new_document,
     save_docx,
 )
+from vispa_word.document_editor import DocumentEditor
 from vispa_word.editor_bridge import load_into_editor, model_from_editor
 from vispa_word.language import LanguageService, VocabularyContext, normalize_locale
 from vispa_word.paths import language_root
 from vispa_word.pdf_export import export_pdf
+from vispa_word.window_chrome import WindowChromeMixin
 from vispa_word.windows_assoc import register_docx_handler
 
 
 LIGHT_QSS = """
 QMainWindow, QWidget#Root {
-    background: #e8eaed;
+    background: #d3dae3;
     color: #1f1f1f;
     font-family: "Segoe UI", "Calibri", sans-serif;
     font-size: 13px;
 }
+QFrame#titlebar {
+    background: #1d3947;
+    border-bottom: 1px solid #3c5b6b;
+}
+QFrame#titlebar QLabel#caption {
+    color: #d5e2e8;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 13px;
+}
+QFrame#titlebar QPushButton {
+    background: transparent;
+    color: #d5e2e8;
+    border: none;
+    font-size: 13px;
+}
+QFrame#titlebar QPushButton:hover { background: #31565d; }
+QFrame#titlebar QPushButton#closeButton:hover { background: transparent; }
 QMenuBar {
-    background: #f7f8fa;
-    color: #1f1f1f;
-    border-bottom: 1px solid #d0d5dd;
+    background: #0e232c;
+    color: #e8f2f5;
+    border-bottom: 1px solid #3a6a7a;
     padding: 2px 6px;
 }
-QMenuBar::item:selected { background: #e4eef8; }
+QMenuBar::item { background: transparent; padding: 4px 8px; }
+QMenuBar::item:selected { background: #175460; }
 QMenu {
-    background: #ffffff;
-    color: #1f1f1f;
-    border: 1px solid #cfd6de;
+    background: #102631;
+    color: #e8f2f5;
+    border: 1px solid #3a6a7a;
+    padding: 4px;
 }
-QMenu::item:selected { background: #d6e6f5; }
+QMenu::item { padding: 6px 24px; border-radius: 4px; }
+QMenu::item:selected { background: #175460; color: #e8f2f5; }
 QToolBar {
-    background: #f7f8fa;
+    background: #0e232c;
     border: none;
-    border-bottom: 1px solid #d0d5dd;
+    border-bottom: 1px solid #3a6a7a;
     spacing: 4px;
     padding: 6px 8px;
 }
 QToolButton {
-    background: #ffffff;
-    border: 1px solid #d0d5dd;
+    background: #17323e;
+    border: 1px solid #3a6a7a;
     border-radius: 4px;
     padding: 5px 10px;
-    color: #1f1f1f;
+    color: #e8f2f5;
 }
-QToolButton:hover { background: #eef4fb; border-color: #8fb4d9; }
+QToolButton:hover { background: #20525c; border-color: #2fd0c0; }
 QToolButton:pressed, QToolButton:checked {
-    background: #d6e6f5;
-    border-color: #2b579a;
+    background: #175460;
+    border-color: #2fd0c0;
 }
 QComboBox, QSpinBox {
-    background: #ffffff;
-    border: 1px solid #d0d5dd;
+    background: #17323e;
+    color: #e8f2f5;
+    border: 1px solid #3a6a7a;
     border-radius: 4px;
     padding: 3px 6px;
     min-height: 24px;
 }
-QStatusBar {
-    background: #f7f8fa;
-    color: #3c4450;
-    border-top: 1px solid #d0d5dd;
+QComboBox QAbstractItemView {
+    background: #102631;
+    color: #e8f2f5;
+    selection-background-color: #175460;
+    border: 1px solid #3a6a7a;
 }
-QTextEdit#PageEditor {
-    background: #ffffff;
+QStatusBar {
+    background: #0e232c;
+    color: #a3bcc5;
+    border-top: 1px solid #3a6a7a;
+}
+QWidget#PageEditor {
+    background: #d3dae3;
     color: #1a1a1a;
-    border: 1px solid #c5ccd6;
-    selection-background-color: #c5d8f0;
-    padding: 28px 36px;
 }
 QScrollArea#Canvas {
-    background: #e8eaed;
+    background: #d3dae3;
     border: none;
 }
 QToolTip {
-    background: #fffef6;
+    background: #f4f1e6;
     color: #1f1f1f;
     border: 1px solid #c8c2a8;
     padding: 4px 8px;
+}
+QDialog, QMessageBox {
+    background: #e6eaef;
+    color: #1f1f1f;
 }
 """
 
@@ -183,7 +213,7 @@ class SpellDialog(QtWidgets.QDialog):
         self._show_current()
 
 
-class MainWindow(QtWidgets.QMainWindow):
+class MainWindow(WindowChromeMixin, QtWidgets.QMainWindow):
     def __init__(self, open_path: str | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Vispa Word")
@@ -202,26 +232,29 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
+        self.install_titlebar()
+        layout.addWidget(self.titlebar)
+
         self._build_menu()
+        layout.addWidget(self.menuBar())
         self._build_toolbar()
-        self.addToolBar(QtCore.Qt.ToolBarArea.TopToolBarArea, self.toolbar)
-        self.addToolBarBreak(QtCore.Qt.ToolBarArea.TopToolBarArea)
-        self.addToolBar(QtCore.Qt.ToolBarArea.TopToolBarArea, self.format_toolbar)
+        layout.addWidget(self.toolbar)
+        layout.addWidget(self.format_toolbar)
 
         canvas = QtWidgets.QScrollArea()
         canvas.setObjectName("Canvas")
         canvas.setWidgetResizable(True)
         page_wrap = QtWidgets.QWidget()
+        page_wrap.setObjectName("PageWrap")
+        page_wrap.setStyleSheet("background: #d3dae3;")
         page_layout = QtWidgets.QVBoxLayout(page_wrap)
-        page_layout.setContentsMargins(48, 24, 48, 24)
-        self.editor = QtWidgets.QTextEdit()
-        self.editor.setObjectName("PageEditor")
-        self.editor.setAcceptRichText(True)
-        self.editor.setMinimumWidth(720)
-        self.editor.setMinimumHeight(900)
+        page_layout.setContentsMargins(24, 16, 24, 16)
+        self.editor = DocumentEditor()
+        self.editor.set_layout_model(self.model.layout)
         page_layout.addWidget(self.editor, 1, QtCore.Qt.AlignmentFlag.AlignHCenter)
         canvas.setWidget(page_wrap)
         layout.addWidget(canvas, 1)
+        layout.addWidget(self.statusBar())
 
         self.status = self.statusBar()
         self.status.showMessage("Prêt")
@@ -345,13 +378,28 @@ class MainWindow(QtWidgets.QMainWindow):
             self.format_toolbar.addWidget(button)
         self.format_toolbar.addSeparator()
 
-        self.btn_left = self._tool_button("Gauche", "Aligner le paragraphe à gauche", lambda: self.set_alignment(ALIGN_LEFT), True)
-        self.btn_center = self._tool_button("Centrer", "Centrer le paragraphe", lambda: self.set_alignment(ALIGN_CENTER), True)
-        self.btn_right = self._tool_button("Droite", "Aligner le paragraphe à droite", lambda: self.set_alignment(ALIGN_RIGHT), True)
-        self.btn_justify = self._tool_button("Justifier", "Justifier le paragraphe", lambda: self.set_alignment(ALIGN_JUSTIFY), True)
-        self.align_group = (self.btn_left, self.btn_center, self.btn_right, self.btn_justify)
-        for button in self.align_group:
-            self.format_toolbar.addWidget(button)
+        self.align_combo = QtWidgets.QComboBox()
+        self.align_combo.setToolTip("Aligner le paragraphe")
+        self.align_combo.addItem("Gauche", ALIGN_LEFT)
+        self.align_combo.addItem("Centrer", ALIGN_CENTER)
+        self.align_combo.addItem("Droite", ALIGN_RIGHT)
+        self.align_combo.addItem("Justifier", ALIGN_JUSTIFY)
+        self.align_combo.currentIndexChanged.connect(self._apply_alignment_choice)
+        self.format_toolbar.addWidget(self.align_combo)
+        self.format_toolbar.addSeparator()
+
+        self.columns_combo = QtWidgets.QComboBox()
+        self.columns_combo.setToolTip("Nombre de colonnes du document")
+        self.columns_combo.addItem("1 colonne", 1)
+        self.columns_combo.addItem("2 colonnes", 2)
+        self.columns_combo.addItem("3 colonnes", 3)
+        self.columns_combo.currentIndexChanged.connect(self._apply_columns_choice)
+        self.format_toolbar.addWidget(self.columns_combo)
+
+        self.btn_bullet = self._tool_button("Puces", "Liste à puces", self.toggle_bullets)
+        self.btn_number = self._tool_button("Numéros", "Liste numérotée", self.toggle_numbers)
+        self.format_toolbar.addWidget(self.btn_bullet)
+        self.format_toolbar.addWidget(self.btn_number)
 
     def _lock_toolbar_sizes(self) -> None:
         buttons = self.toolbar.findChildren(QtWidgets.QToolButton) + self.format_toolbar.findChildren(QtWidgets.QToolButton)
@@ -376,6 +424,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dirty = True
         name = self.current_path.name if self.current_path else "Sans titre"
         self.setWindowTitle(f"Vispa Word — {name} *")
+        if self.titlebar:
+            self.titlebar.set_caption(f"Vispa Word — {name}")
 
     def _sync_toolbar(self) -> None:
         fmt = self.editor.currentCharFormat()
@@ -392,18 +442,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.size_combo.blockSignals(False)
         align = self.editor.alignment()
         mapping = {
-            QtCore.Qt.AlignmentFlag.AlignLeft: self.btn_left,
-            QtCore.Qt.AlignmentFlag.AlignLeading: self.btn_left,
-            QtCore.Qt.AlignmentFlag.AlignHCenter: self.btn_center,
-            QtCore.Qt.AlignmentFlag.AlignCenter: self.btn_center,
-            QtCore.Qt.AlignmentFlag.AlignRight: self.btn_right,
-            QtCore.Qt.AlignmentFlag.AlignTrailing: self.btn_right,
-            QtCore.Qt.AlignmentFlag.AlignJustify: self.btn_justify,
+            QtCore.Qt.AlignmentFlag.AlignLeft: ALIGN_LEFT,
+            QtCore.Qt.AlignmentFlag.AlignLeading: ALIGN_LEFT,
+            QtCore.Qt.AlignmentFlag.AlignHCenter: ALIGN_CENTER,
+            QtCore.Qt.AlignmentFlag.AlignCenter: ALIGN_CENTER,
+            QtCore.Qt.AlignmentFlag.AlignRight: ALIGN_RIGHT,
+            QtCore.Qt.AlignmentFlag.AlignTrailing: ALIGN_RIGHT,
+            QtCore.Qt.AlignmentFlag.AlignJustify: ALIGN_JUSTIFY,
         }
-        for button in self.align_group:
-            button.setChecked(False)
-        chosen = mapping.get(align & QtCore.Qt.AlignmentFlag.AlignHorizontal_Mask, self.btn_left)
-        chosen.setChecked(True)
+        chosen = mapping.get(align & QtCore.Qt.AlignmentFlag.AlignHorizontal_Mask, ALIGN_LEFT)
+        index = self.align_combo.findData(chosen)
+        self.align_combo.blockSignals(True)
+        self.align_combo.setCurrentIndex(max(0, index))
+        self.align_combo.blockSignals(False)
+        col_index = self.columns_combo.findData(max(1, self.model.layout.column_count))
+        self.columns_combo.blockSignals(True)
+        self.columns_combo.setCurrentIndex(max(0, col_index))
+        self.columns_combo.blockSignals(False)
 
     def _merge_format(self, fmt: QtGui.QTextCharFormat) -> None:
         cursor = self.editor.textCursor()
@@ -456,6 +511,40 @@ class MainWindow(QtWidgets.QMainWindow):
         self._sync_toolbar()
         self._mark_dirty()
 
+    def _apply_alignment_choice(self) -> None:
+        alignment = self.align_combo.currentData()
+        if alignment:
+            self.set_alignment(alignment)
+
+    def _apply_columns_choice(self) -> None:
+        count = int(self.columns_combo.currentData() or 1)
+        self.model.layout.column_count = count
+        self.model.layout.column_widths_emu = []
+        self.editor.set_layout_model(self.model.layout)
+        self._mark_dirty()
+        self.status.showMessage(f"{count} colonne{'s' if count > 1 else ''}")
+
+    def toggle_bullets(self) -> None:
+        self._toggle_list(QtGui.QTextListFormat.Style.ListDisc)
+
+    def toggle_numbers(self) -> None:
+        self._toggle_list(QtGui.QTextListFormat.Style.ListDecimal)
+
+    def _toggle_list(self, style) -> None:
+        cursor = self.editor.textCursor()
+        current = cursor.currentList()
+        if current and current.format().style() == style:
+            block = cursor.blockFormat()
+            block.setIndent(0)
+            cursor.setBlockFormat(block)
+            current.remove(cursor.block())
+        else:
+            fmt = QtGui.QTextListFormat()
+            fmt.setStyle(style)
+            cursor.createList(fmt)
+        self.editor.setTextCursor(cursor)
+        self._mark_dirty()
+
     def set_locale(self, locale: str) -> None:
         self.locale = normalize_locale(locale)
         ok = self.language.load_locale(self.locale)
@@ -490,9 +579,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.model = new_document()
         self.current_path = None
+        self.editor.set_layout_model(self.model.layout)
         load_into_editor(self.editor, self.model)
         self.dirty = False
         self.setWindowTitle("Vispa Word — Sans titre")
+        if self.titlebar:
+            self.titlebar.set_caption("Vispa Word — Sans titre")
         self.status.showMessage("Nouveau document")
 
     def open_dialog(self) -> None:
@@ -512,9 +604,12 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.critical(self, "Ouverture impossible", str(exc))
             return
         self.current_path = file_path
+        self.editor.set_layout_model(self.model.layout)
         load_into_editor(self.editor, self.model)
         self.dirty = False
         self.setWindowTitle(f"Vispa Word — {file_path.name}")
+        if self.titlebar:
+            self.titlebar.set_caption(f"Vispa Word — {file_path.name}")
         self.status.showMessage(f"Ouvert : {file_path}")
 
     def save_file(self) -> bool:
@@ -542,6 +637,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.current_path = path
         self.dirty = False
         self.setWindowTitle(f"Vispa Word — {path.name}")
+        if self.titlebar:
+            self.titlebar.set_caption(f"Vispa Word — {path.name}")
         self.status.showMessage(f"Enregistré : {path}")
         return True
 
