@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vispa Word</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <header>
+    <strong>Vispa Word</strong>
+    <div class="toolbar">
+      <button title="Créer un document vide" onclick="VispaWord.newDoc()">Nouveau</button>
+      <button title="Ouvrir un fichier .docx" onclick="VispaWord.openPicker()">Ouvrir</button>
+      <button title="Enregistrer le document .docx" onclick="VispaWord.save()">Enregistrer</button>
+      <button title="Exporter le document au format PDF" onclick="VispaWord.exportPdf()">PDF</button>
+      <button title="Mettre le texte en gras" onclick="document.execCommand('bold')"><b>G</b></button>
+      <button title="Mettre le texte en italique" onclick="document.execCommand('italic')"><i>I</i></button>
+      <button title="Souligner le texte" onclick="document.execCommand('underline')"><u>S</u></button>
+      <button title="Aligner le paragraphe à gauche" onclick="VispaWord.align('left')">Gauche</button>
+      <button title="Centrer le paragraphe" onclick="VispaWord.align('center')">Centrer</button>
+      <button title="Aligner le paragraphe à droite" onclick="VispaWord.align('right')">Droite</button>
+      <button title="Justifier le paragraphe" onclick="VispaWord.align('justify')">Justifier</button>
+      <button title="Vérifier l'orthographe hors ligne, avec suggestions" onclick="VispaWord.spell()">Orthographe</button>
+    </div>
+  </header>
+  <main>
+    <article id="page" contenteditable="true" spellcheck="false"></article>
+  </main>
+  <div id="spell" hidden>
+    <p id="spell-word"></p>
+    <div id="spell-suggestions"></div>
+    <button onclick="VispaWord.replaceSuggestion()">Remplacer</button>
+    <button onclick="VispaWord.ignoreSuggestion()">Ignorer</button>
+    <button onclick="VispaWord.closeSpell()">Fermer</button>
+  </div>
+  <script src="jszip.min.js"></script>
+  <script src="nspell.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

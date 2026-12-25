@@ -1,0 +1,7 @@
+html, body { margin: 0; background: #e8eaed; color: #1f1f1f; font-family: "Segoe UI", sans-serif; }
+header { background: #f7f8fa; border-bottom: 1px solid #d0d5dd; padding: 10px 12px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+button { background: #fff; border: 1px solid #d0d5dd; border-radius: 4px; padding: 8px 10px; }
+main { padding: 16px; }
+#page { background: #fff; min-height: 70vh; padding: 24px; border: 1px solid #c5ccd6; outline: none; }
+#spell { position: fixed; left: 12px; right: 12px; bottom: 12px; background: #fff; border: 1px solid #cfd6de; padding: 12px; }
