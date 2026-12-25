@@ -18,7 +18,7 @@ from vispa_word.document import (
 )
 from vispa_word.editor_bridge import load_into_editor, model_from_editor
 from vispa_word.language import LanguageService, VocabularyContext, normalize_locale
-from vispa_word.paths import language_root
+from vispa_word.paths import icon_path, language_root
 from vispa_word.pdf_export import export_pdf
 from vispa_word.windows_assoc import register_docx_handler
 
@@ -187,6 +187,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, open_path: str | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Vispa Word")
+        icon = icon_path()
+        if icon.is_file():
+            self.setWindowIcon(QtGui.QIcon(str(icon)))
         self.resize(1100, 700)
         self.model: WordDocument = new_document()
         self.current_path: Path | None = None

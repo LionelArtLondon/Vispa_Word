@@ -14,3 +14,10 @@ def project_root() -> Path:
 
 def language_root() -> Path:
     return project_root() / "assets" / "language"
+
+
+def icon_path() -> Path:
+    ico = project_root() / "assets" / "icons" / "vispa_word.ico"
+    if ico.is_file():
+        return ico
+    return project_root() / "assets" / "icons" / "vispa_word.png"
