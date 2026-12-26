@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from vispa_word.paths import project_root
+from vispa_word.paths import icon_path, project_root
 
 
 PROG_ID = "VispaWord.docx"
@@ -34,8 +34,10 @@ def register_docx_handler() -> str:
 
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"{classes}\{PROG_ID}") as key:
         winreg.SetValueEx(key, None, 0, winreg.REG_SZ, "Document Vispa Word")
+    icon = icon_path()
+    icon_value = f"{icon},0" if icon.is_file() else sys.executable
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"{classes}\{PROG_ID}\DefaultIcon") as key:
-        winreg.SetValueEx(key, None, 0, winreg.REG_SZ, sys.executable)
+        winreg.SetValueEx(key, None, 0, winreg.REG_SZ, icon_value)
     with winreg.CreateKey(
         winreg.HKEY_CURRENT_USER, rf"{classes}\{PROG_ID}\shell\open\command"
     ) as key:

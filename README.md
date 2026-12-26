@@ -15,7 +15,15 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m vispa_word
 ```
 
-Ou double-cliquez sur **Lancer Vispa Word.cmd**. Pour ouvrir un document :
+Ou double-cliquez sur **Lancer Vispa Word.cmd**. L'icône de la fenêtre est `assets/icons/vispa_word.ico`.
+
+Pour appliquer cette icône au raccourci du Bureau **Vispa Word.lnk** :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\Icone-Bureau.ps1
+```
+
+Si le raccourci n'existe pas encore, le script le crée. Pour ouvrir un document :
 
 ```powershell
 .\.venv\Scripts\python.exe -m vispa_word "C:\chemin\document.docx"
