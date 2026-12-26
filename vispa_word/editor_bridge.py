@@ -61,7 +61,10 @@ def load_into_editor(editor, model: WordDocument) -> None:
             fmt.setFont(font)
             cursor.insertText(run.text, fmt)
     editor.setTextCursor(QtGui.QTextCursor(document))
-    editor.document().clearUndoRedoStacks()
+    if hasattr(editor, "document") and hasattr(editor.document(), "clearUndoRedoStacks"):
+        editor.document().clearUndoRedoStacks()
+    if hasattr(editor, "_relayout"):
+        editor._relayout()
 
 
 def model_from_editor(editor, previous: WordDocument) -> WordDocument:

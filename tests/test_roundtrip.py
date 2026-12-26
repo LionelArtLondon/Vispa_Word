@@ -52,6 +52,19 @@ class RoundTripTests(unittest.TestCase):
             reloaded = load_docx(target)
             self.assertIn("Texte modifié.", reloaded.plain_text())
 
+    def test_columns_survive_save(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "sample.docx"
+            target = Path(folder) / "saved.docx"
+            _make_sample(source)
+            model = load_docx(source)
+            model.layout.column_count = 2
+            model.layout.column_widths_emu = [3_200_000, 2_800_000]
+            save_docx(model, target)
+            reloaded = load_docx(target)
+            self.assertEqual(reloaded.layout.column_count, 2)
+            self.assertEqual(len(reloaded.layout.column_widths_emu), 2)
+
     def test_french_spellcheck_offline(self) -> None:
         service = LanguageService(language_root=language_root())
         self.assertTrue(service.load_locale("fr-FR"))
