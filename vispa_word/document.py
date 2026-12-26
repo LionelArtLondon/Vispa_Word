@@ -9,6 +9,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Emu, Pt
+from docx.text.paragraph import Paragraph as DocxParagraph
 from lxml import etree
 
 
@@ -31,6 +32,20 @@ _WD_TO_ALIGN = {
     WD_ALIGN_PARAGRAPH.JUSTIFY: ALIGN_JUSTIFY,
     WD_ALIGN_PARAGRAPH.DISTRIBUTE: ALIGN_JUSTIFY,
 }
+
+_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+_W_P = qn("w:p")
+_W_R = qn("w:r")
+_W_T = qn("w:t")
+_W_TAB = qn("w:tab")
+_W_BR = qn("w:br")
+_W_CR = qn("w:cr")
+_W_PPR = qn("w:pPr")
+_W_RPR = qn("w:rPr")
+_W_DEL = qn("w:del")
+_W_TXBX = qn("w:txbxContent")
+_W_SECTPR = qn("w:sectPr")
+_SKIP_CONTAINERS = {_W_DEL, qn("w:moveFrom"), _MC_FALLBACK}
 
 
 @dataclass
@@ -109,26 +124,135 @@ def _alignment_of(paragraph) -> str:
     return _WD_TO_ALIGN.get(value, ALIGN_LEFT)
 
 
-def _run_from_docx(run) -> TextRun:
-    font = run.font
-    name = font.name or "Calibri"
-    size = font.size.pt if font.size is not None else 11.0
-    underline = bool(run.underline) if run.underline is not None else False
+def _on_off(rpr, tag: str) -> bool:
+    if rpr is None:
+        return False
+    node = rpr.find(qn(tag))
+    if node is None:
+        return False
+    value = (node.get(qn("w:val")) or "true").lower()
+    return value not in {"0", "false", "off", "none"}
+
+
+def _inside_textbox(node, stop) -> bool:
+    current = node.getparent()
+    while current is not None and current is not stop:
+        if current.tag == _W_TXBX:
+            return True
+        current = current.getparent()
+    return False
+
+
+def _run_from_xml(run_element) -> TextRun:
+    rpr = run_element.find(_W_RPR)
+    font_name = "Calibri"
+    font_size = 11.0
+    if rpr is not None:
+        rfonts = rpr.find(qn("w:rFonts"))
+        if rfonts is not None:
+            font_name = (
+                rfonts.get(qn("w:ascii"))
+                or rfonts.get(qn("w:hAnsi"))
+                or rfonts.get(qn("w:cs"))
+                or font_name
+            )
+        sz = rpr.find(qn("w:sz"))
+        if sz is not None and sz.get(qn("w:val")):
+            try:
+                font_size = float(sz.get(qn("w:val"))) / 2.0
+            except ValueError:
+                font_size = 11.0
+    parts: list[str] = []
+    for node in run_element.iter():
+        if node is not run_element and _inside_textbox(node, run_element):
+            continue
+        if node.tag == _W_T:
+            parts.append(node.text or "")
+        elif node.tag == _W_TAB:
+            parts.append("\t")
+        elif node.tag in {_W_BR, _W_CR}:
+            parts.append("\n")
+    underline = False
+    if rpr is not None:
+        underline_node = rpr.find(qn("w:u"))
+        if underline_node is not None:
+            underline = (underline_node.get(qn("w:val")) or "single").lower() not in {
+                "0",
+                "false",
+                "off",
+                "none",
+            }
     return TextRun(
-        text=run.text or "",
-        bold=bool(run.bold),
-        italic=bool(run.italic),
+        text="".join(parts),
+        bold=_on_off(rpr, "w:b"),
+        italic=_on_off(rpr, "w:i"),
         underline=underline,
-        font_name=name,
-        font_size_pt=float(size),
+        font_name=font_name,
+        font_size_pt=font_size,
     )
 
 
-def _paragraph_from_docx(paragraph, source_index: int) -> Paragraph:
-    runs = [_run_from_docx(run) for run in paragraph.runs]
+def _collect_runs(paragraph_element) -> list[TextRun]:
+    runs: list[TextRun] = []
+
+    def walk(node) -> None:
+        for child in node:
+            if child.tag in _SKIP_CONTAINERS or child.tag == _W_TXBX:
+                continue
+            if child.tag == _W_R:
+                runs.append(_run_from_xml(child))
+            elif child.tag != _W_PPR:
+                walk(child)
+
+    walk(paragraph_element)
+    return [run for run in runs if run.text or run.bold or run.italic or run.underline]
+
+
+def _iter_textbox_paragraphs(paragraph_element):
+    for txbx in paragraph_element.iter(_W_TXBX):
+        if _inside_textbox(txbx, paragraph_element):
+            continue
+        parent = txbx.getparent()
+        skipped = False
+        while parent is not None and parent is not paragraph_element:
+            if parent.tag in _SKIP_CONTAINERS:
+                skipped = True
+                break
+            parent = parent.getparent()
+        if skipped:
+            continue
+        yield from _iter_paragraph_elements(txbx)
+
+
+def _iter_paragraph_elements(container):
+    """Yield paragraph XML nodes in reading order, including tables and controls."""
+    for child in container:
+        if child.tag in _SKIP_CONTAINERS or child.tag == _W_SECTPR:
+            continue
+        if child.tag == _W_P:
+            yield child
+            yield from _iter_textbox_paragraphs(child)
+        else:
+            yield from _iter_paragraph_elements(child)
+
+
+def _paragraph_from_element(paragraph_element, document: Document, source_index: int) -> Paragraph:
+    wrapped = DocxParagraph(paragraph_element, document)
+    runs = _collect_runs(paragraph_element)
     if not runs:
-        runs = [TextRun(text=paragraph.text or "")]
-    return Paragraph(runs=runs, alignment=_alignment_of(paragraph), source_index=source_index)
+        runs = [TextRun(text="")]
+    return Paragraph(runs=runs, alignment=_alignment_of(wrapped), source_index=source_index)
+
+
+def _paragraphs_from_document(document: Document) -> list[Paragraph]:
+    elements = list(_iter_paragraph_elements(document.element.body))
+    paragraphs = [
+        _paragraph_from_element(element, document, index)
+        for index, element in enumerate(elements)
+    ]
+    if not paragraphs:
+        paragraphs = [Paragraph(runs=[TextRun(text="")])]
+    return paragraphs
 
 
 def _layout_from_document(document: Document) -> PageLayout:
@@ -171,51 +295,57 @@ def _layout_from_document(document: Document) -> PageLayout:
 def load_docx(path: str | Path) -> WordDocument:
     file_path = Path(path)
     document = Document(str(file_path))
-    paragraphs = [
-        _paragraph_from_docx(paragraph, index)
-        for index, paragraph in enumerate(document.paragraphs)
-    ]
-    if not paragraphs:
-        paragraphs = [Paragraph(runs=[TextRun(text="")])]
     return WordDocument(
-        paragraphs=paragraphs,
+        paragraphs=_paragraphs_from_document(document),
         layout=_layout_from_document(document),
         source_path=file_path,
         original_bytes=file_path.read_bytes(),
     )
 
 
-def _clear_runs(paragraph) -> None:
+def _clear_paragraph_content(paragraph) -> None:
     element = paragraph._p
     for child in list(element):
-        if child.tag == qn("w:r"):
+        if child.tag != _W_PPR:
             element.remove(child)
 
 
 def _apply_run(paragraph, run: TextRun) -> None:
-    docx_run = paragraph.add_run(run.text)
-    docx_run.bold = run.bold
-    docx_run.italic = run.italic
-    docx_run.underline = run.underline
-    if run.font_name:
-        docx_run.font.name = run.font_name
-        rpr = docx_run._element.get_or_add_rPr()
-        rfonts = rpr.find(qn("w:rFonts"))
-        if rfonts is None:
-            rfonts = etree.SubElement(rpr, qn("w:rFonts"))
-        rfonts.set(qn("w:ascii"), run.font_name)
-        rfonts.set(qn("w:hAnsi"), run.font_name)
-        rfonts.set(qn("w:cs"), run.font_name)
-    if run.font_size_pt:
-        docx_run.font.size = Pt(run.font_size_pt)
+    pieces = (run.text or "").split("\n")
+    for index, piece in enumerate(pieces):
+        docx_run = paragraph.add_run(piece)
+        docx_run.bold = run.bold
+        docx_run.italic = run.italic
+        docx_run.underline = run.underline
+        if run.font_name:
+            docx_run.font.name = run.font_name
+            rpr = docx_run._element.get_or_add_rPr()
+            rfonts = rpr.find(qn("w:rFonts"))
+            if rfonts is None:
+                rfonts = etree.SubElement(rpr, qn("w:rFonts"))
+            rfonts.set(qn("w:ascii"), run.font_name)
+            rfonts.set(qn("w:hAnsi"), run.font_name)
+            rfonts.set(qn("w:cs"), run.font_name)
+        if run.font_size_pt:
+            docx_run.font.size = Pt(run.font_size_pt)
+        if index < len(pieces) - 1:
+            docx_run.add_break()
 
 
 def _write_paragraph(paragraph, model: Paragraph) -> None:
-    _clear_runs(paragraph)
+    _clear_paragraph_content(paragraph)
     paragraph.alignment = _ALIGN_TO_WD.get(model.alignment, WD_ALIGN_PARAGRAPH.LEFT)
     runs = model.runs or [TextRun(text="")]
     for run in runs:
         _apply_run(paragraph, run)
+
+
+def _paragraph_unchanged(original: Paragraph, model: Paragraph) -> bool:
+    if original.text != model.text or original.alignment != model.alignment:
+        return False
+    original_flags = [(run.bold, run.italic, run.underline) for run in original.runs if run.text]
+    model_flags = [(run.bold, run.italic, run.underline) for run in model.runs if run.text]
+    return original_flags == model_flags or not model_flags
 
 
 def _twips(emu: int) -> str:
@@ -258,6 +388,24 @@ def _apply_layout(document: Document, layout: PageLayout) -> None:
     _apply_columns(section, layout)
 
 
+def _write_models_into_document(document: Document, models: list[Paragraph]) -> None:
+    elements = list(_iter_paragraph_elements(document.element.body))
+    for index, para_model in enumerate(models):
+        if index < len(elements):
+            wrapped = DocxParagraph(elements[index], document)
+            original = _paragraph_from_element(elements[index], document, index)
+            if not _paragraph_unchanged(original, para_model):
+                _write_paragraph(wrapped, para_model)
+        else:
+            created = document.add_paragraph()
+            _write_paragraph(created, para_model)
+
+    if len(elements) > len(models):
+        for extra in elements[len(models) :]:
+            wrapped = DocxParagraph(extra, document)
+            _write_paragraph(wrapped, Paragraph(runs=[TextRun(text="")]))
+
+
 def save_docx(model: WordDocument, path: str | Path) -> Path:
     """Write *model* to *path*, preserving original package parts when possible."""
     target = Path(path)
@@ -268,21 +416,22 @@ def save_docx(model: WordDocument, path: str | Path) -> Path:
     else:
         document = Document()
 
-    existing = list(document.paragraphs)
     models = model.paragraphs or [Paragraph(runs=[TextRun(text="")])]
-
-    for index, para_model in enumerate(models):
-        if index < len(existing):
-            _write_paragraph(existing[index], para_model)
-        else:
-            created = document.add_paragraph()
-            _write_paragraph(created, para_model)
-
-    if len(existing) > len(models):
-        for extra in existing[len(models) :]:
-            parent = extra._p.getparent()
-            if parent is not None:
-                parent.remove(extra._p)
+    if model.original_bytes or (model.source_path and model.source_path.is_file()):
+        _write_models_into_document(document, models)
+    else:
+        existing = list(document.paragraphs)
+        for index, para_model in enumerate(models):
+            if index < len(existing):
+                _write_paragraph(existing[index], para_model)
+            else:
+                created = document.add_paragraph()
+                _write_paragraph(created, para_model)
+        if len(existing) > len(models):
+            for extra in existing[len(models) :]:
+                parent = extra._p.getparent()
+                if parent is not None:
+                    parent.remove(extra._p)
 
     _apply_layout(document, model.layout)
     target.parent.mkdir(parents=True, exist_ok=True)

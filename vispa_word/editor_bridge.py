@@ -59,7 +59,8 @@ def load_into_editor(editor, model: WordDocument) -> None:
             font.setItalic(run.italic)
             font.setUnderline(run.underline)
             fmt.setFont(font)
-            cursor.insertText(run.text, fmt)
+            # Keep a Word line break inside the same editor paragraph.
+            cursor.insertText((run.text or "").replace("\n", "\u2028"), fmt)
     editor.setTextCursor(QtGui.QTextCursor(document))
     if hasattr(editor, "document") and hasattr(editor.document(), "clearUndoRedoStacks"):
         editor.document().clearUndoRedoStacks()
@@ -82,7 +83,7 @@ def model_from_editor(editor, previous: WordDocument) -> WordDocument:
                 font = fmt.font()
                 runs.append(
                     TextRun(
-                        text=fragment.text(),
+                        text=fragment.text().replace("\u2028", "\n").replace("\u2029", "\n"),
                         bold=font.bold(),
                         italic=font.italic(),
                         underline=font.underline(),
