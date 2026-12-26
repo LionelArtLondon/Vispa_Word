@@ -63,10 +63,29 @@ class Paragraph:
     runs: list[TextRun] = field(default_factory=list)
     alignment: str = ALIGN_LEFT
     source_index: int | None = None
+    border_top: bool = False
+    border_bottom: bool = False
 
     @property
     def text(self) -> str:
         return "".join(run.text for run in self.runs)
+
+
+@dataclass
+class TableCell:
+    paragraphs: list[Paragraph] = field(default_factory=list)
+    width_emu: int | None = None
+
+
+@dataclass
+class TableRow:
+    cells: list[TableCell] = field(default_factory=list)
+
+
+@dataclass
+class Table:
+    rows: list[TableRow] = field(default_factory=list)
+    column_widths_emu: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -89,15 +108,18 @@ class WordDocument:
     layout: PageLayout = field(default_factory=PageLayout)
     source_path: Path | None = None
     original_bytes: bytes | None = None
+    blocks: list[Paragraph | Table] = field(default_factory=list)
 
     def plain_text(self) -> str:
         return "\n".join(paragraph.text for paragraph in self.paragraphs)
 
 
 def new_document() -> WordDocument:
+    paragraph = Paragraph(runs=[TextRun(text="")])
     return WordDocument(
-        paragraphs=[Paragraph(runs=[TextRun(text="")])],
+        paragraphs=[paragraph],
         layout=PageLayout(),
+        blocks=[paragraph],
     )
 
 
@@ -236,12 +258,114 @@ def _iter_paragraph_elements(container):
             yield from _iter_paragraph_elements(child)
 
 
+def _border_on(paragraph_element, side: str) -> bool:
+    ppr = paragraph_element.find(_W_PPR)
+    if ppr is None:
+        return False
+    pbdr = ppr.find(qn("w:pBdr"))
+    if pbdr is None:
+        return False
+    node = pbdr.find(qn(f"w:{side}"))
+    if node is None:
+        return False
+    value = (node.get(qn("w:val")) or "single").lower()
+    return value not in {"nil", "none", "0", "false", "off"}
+
+
 def _paragraph_from_element(paragraph_element, document: Document, source_index: int) -> Paragraph:
     wrapped = DocxParagraph(paragraph_element, document)
     runs = _collect_runs(paragraph_element)
     if not runs:
         runs = [TextRun(text="")]
-    return Paragraph(runs=runs, alignment=_alignment_of(wrapped), source_index=source_index)
+    return Paragraph(
+        runs=runs,
+        alignment=_alignment_of(wrapped),
+        source_index=source_index,
+        border_top=_border_on(paragraph_element, "top"),
+        border_bottom=_border_on(paragraph_element, "bottom"),
+    )
+
+
+def _twips_attr(element, attr: str) -> int | None:
+    if element is None:
+        return None
+    raw = element.get(qn(attr))
+    if not raw:
+        return None
+    try:
+        return int(raw) * 635
+    except ValueError:
+        return None
+
+
+def _table_column_widths(table_element) -> list[int]:
+    grid = table_element.find(qn("w:tblGrid"))
+    if grid is None:
+        return []
+    widths = []
+    for col in grid.findall(qn("w:gridCol")):
+        width = _twips_attr(col, "w:w")
+        if width:
+            widths.append(width)
+    return widths
+
+
+def _cell_width_emu(cell_element) -> int | None:
+    tcpr = cell_element.find(qn("w:tcPr"))
+    if tcpr is None:
+        return None
+    return _twips_attr(tcpr.find(qn("w:tcW")), "w:w")
+
+
+def _blocks_from_container(container, document: Document, counter: list[int]) -> list[Paragraph | Table]:
+    blocks: list[Paragraph | Table] = []
+    for child in container:
+        if child.tag in _SKIP_CONTAINERS or child.tag == _W_SECTPR:
+            continue
+        if child.tag == _W_P:
+            blocks.append(_paragraph_from_element(child, document, counter[0]))
+            counter[0] += 1
+            for textbox_paragraph in _iter_textbox_paragraphs(child):
+                blocks.append(_paragraph_from_element(textbox_paragraph, document, counter[0]))
+                counter[0] += 1
+        elif child.tag == qn("w:tbl"):
+            blocks.append(_table_from_element(child, document, counter))
+        else:
+            blocks.extend(_blocks_from_container(child, document, counter))
+    return blocks
+
+
+def _table_from_element(table_element, document: Document, counter: list[int]) -> Table:
+    rows: list[TableRow] = []
+    widths = _table_column_widths(table_element)
+    for row_element in table_element.findall(qn("w:tr")):
+        cells: list[TableCell] = []
+        for cell_element in row_element.findall(qn("w:tc")):
+            paragraphs: list[Paragraph] = []
+            for block in _blocks_from_container(cell_element, document, counter):
+                if isinstance(block, Paragraph):
+                    paragraphs.append(block)
+                else:
+                    paragraphs.extend(_flatten_blocks([block]))
+            if not paragraphs:
+                paragraphs = [Paragraph(runs=[TextRun(text="")], source_index=counter[0])]
+                counter[0] += 1
+            cells.append(TableCell(paragraphs=paragraphs, width_emu=_cell_width_emu(cell_element)))
+        if cells:
+            rows.append(TableRow(cells=cells))
+    return Table(rows=rows, column_widths_emu=widths)
+
+
+def _flatten_blocks(blocks: list[Paragraph | Table]) -> list[Paragraph]:
+    paragraphs: list[Paragraph] = []
+    for block in blocks:
+        if isinstance(block, Paragraph):
+            paragraphs.append(block)
+        else:
+            for row in block.rows:
+                for cell in row.cells:
+                    paragraphs.extend(cell.paragraphs)
+    return paragraphs
 
 
 def _paragraphs_from_document(document: Document) -> list[Paragraph]:
@@ -295,11 +419,14 @@ def _layout_from_document(document: Document) -> PageLayout:
 def load_docx(path: str | Path) -> WordDocument:
     file_path = Path(path)
     document = Document(str(file_path))
+    blocks = _blocks_from_container(document.element.body, document, [0])
+    paragraphs = _flatten_blocks(blocks) or [Paragraph(runs=[TextRun(text="")])]
     return WordDocument(
-        paragraphs=_paragraphs_from_document(document),
+        paragraphs=paragraphs,
         layout=_layout_from_document(document),
         source_path=file_path,
         original_bytes=file_path.read_bytes(),
+        blocks=blocks or paragraphs,
     )
 
 

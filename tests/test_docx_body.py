@@ -10,7 +10,7 @@ from docx import Document
 from docx.oxml.ns import qn
 from lxml import etree
 
-from vispa_word.document import load_docx, save_docx
+from vispa_word.document import Table, load_docx, save_docx
 
 
 DIALOGUE = (
@@ -24,27 +24,45 @@ DIALOGUE = (
 )
 
 
+def _set_bottom_border(paragraph) -> None:
+    ppr = paragraph._p.get_or_add_pPr()
+    pbdr = etree.SubElement(ppr, qn("w:pBdr"))
+    bottom = etree.SubElement(pbdr, qn("w:bottom"))
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), "12")
+    bottom.set(qn("w:space"), "1")
+    bottom.set(qn("w:color"), "000000")
+
+
 def make_chapter_fixture(path: Path) -> None:
     """Reproduce a chapter script: page titles in the body, dialogue in a table."""
     document = Document()
     title = document.add_paragraph("TOME_05_CHAPITRE_05")
     title.alignment = 1
-    document.add_paragraph("PAGE_01")
-    document.add_paragraph("PAGE_02")
-    table = document.add_table(rows=4, cols=2)
-    rows = [
-        ("KATARA", ["007", "attention à la bombe d'eau !"]),
-        ("", ["aaa", "oui !"]),
-        ("SOKKA", ["015", "bravo ! tu viens d'éclabousser des cartes vieilles de cinq mille ans !"]),
-        ("KATARA", ["016", "désolée."]),
-    ]
-    for index, (speaker, lines) in enumerate(rows):
-        table.rows[index].cells[0].text = speaker
-        cell = table.rows[index].cells[1]
-        cell.text = lines[0]
-        for extra in lines[1:]:
-            cell.add_paragraph(extra)
-    document.add_paragraph("PAGE_03")
+    for label in ("PAGE_01", "PAGE_02"):
+        page = document.add_paragraph(label)
+        _set_bottom_border(page)
+        if label == "PAGE_02":
+            table = document.add_table(rows=4, cols=2)
+            table.columns[0].width = 1_800_000
+            table.columns[1].width = 4_600_000
+            rows = [
+                ("KATARA", ["007", "attention à la bombe d'eau !"]),
+                ("", ["aaa", "oui !"]),
+                ("SOKKA", ["015", "bravo ! tu viens d'éclabousser des cartes vieilles de cinq mille ans !"]),
+                ("KATARA", ["016", "désolée."]),
+            ]
+            for index, (speaker, lines) in enumerate(rows):
+                left = table.rows[index].cells[0].paragraphs[0]
+                left.text = ""
+                run = left.add_run(speaker)
+                run.bold = True
+                cell = table.rows[index].cells[1]
+                cell.text = lines[0]
+                for extra in lines[1:]:
+                    cell.add_paragraph(extra)
+    page = document.add_paragraph("PAGE_03")
+    _set_bottom_border(page)
     document.save(str(path))
 
 
@@ -85,6 +103,13 @@ class DocxBodyTests(unittest.TestCase):
             self.assertIn("PAGE_03", text)
             for line in DIALOGUE:
                 self.assertIn(line, text)
+            model = load_docx(source)
+            tables = [block for block in model.blocks if isinstance(block, Table)]
+            self.assertEqual(len(tables), 1)
+            self.assertEqual(tables[0].rows[0].cells[0].paragraphs[0].text, "KATARA")
+            self.assertIn("007", tables[0].rows[0].cells[1].paragraphs[0].text)
+            titles = [paragraph for paragraph in model.paragraphs if paragraph.text.startswith("PAGE_")]
+            self.assertTrue(all(paragraph.border_bottom for paragraph in titles))
 
     def test_table_dialogue_survives_save(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
