@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 
+from vispa_word.editor_bridge import BORDER_BOTTOM_PROPERTY, BORDER_TOP_PROPERTY
+
 EMU_PER_INCH = 914400
 PX_PER_INCH = 96.0
 RULER = 22
@@ -47,6 +49,15 @@ class LaidLine:
     rect: QtCore.QRectF
     column: int
     page: int
+    layout_width: float = 0
+
+
+@dataclass
+class RuleLine:
+    page: int
+    x1: float
+    x2: float
+    y: float
 
 
 class DocumentEditor(QtWidgets.QWidget):
@@ -66,6 +77,7 @@ class DocumentEditor(QtWidgets.QWidget):
         self._cursor = QtGui.QTextCursor(self._document)
         self._layout_model = None
         self._lines: list[LaidLine] = []
+        self._rules: list[RuleLine] = []
         self._pages = 1
         self._drag_handle: tuple[int, str] | None = None
         self._selecting = False
@@ -192,8 +204,199 @@ class DocumentEditor(QtWidgets.QWidget):
             self._caret_on = not self._caret_on
             self.update()
 
+    def _table_of(self, block: QtGui.QTextBlock):
+        if not block.isValid():
+            return None
+        return QtGui.QTextCursor(block).currentTable()
+
+    def _make_layout(self, block: QtGui.QTextBlock) -> QtGui.QTextLayout:
+        text = block.text()
+        block_fmt = block.blockFormat()
+        char_fmt = block.charFormat()
+        iterator = block.begin()
+        if not iterator.atEnd() and iterator.fragment().isValid():
+            char_fmt = iterator.fragment().charFormat()
+        font = char_fmt.font()
+        if font.pointSizeF() <= 0:
+            font.setPointSizeF(11)
+        option = QtGui.QTextOption()
+        option.setAlignment(block_fmt.alignment())
+        option.setWrapMode(QtGui.QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        laid = QtGui.QTextLayout(text, font)
+        laid.setTextOption(option)
+        formats = []
+        iterator = block.begin()
+        while not iterator.atEnd():
+            fragment = iterator.fragment()
+            if fragment.isValid():
+                rng = QtGui.QTextLayout.FormatRange()
+                rng.start = fragment.position() - block.position()
+                rng.length = fragment.length()
+                rng.format = fragment.charFormat()
+                formats.append(rng)
+            iterator += 1
+        if formats:
+            laid.setFormats(formats)
+        return laid
+
+    def _layout_paragraph(
+        self,
+        block: QtGui.QTextBlock,
+        left: float,
+        width: float,
+        page: int,
+        column: int,
+        y: float,
+        page_h: float,
+        margin_t: float,
+        margin_b: float,
+        allow_page_break: bool,
+    ) -> tuple[float, int, int]:
+        laid = self._make_layout(block)
+        laid.beginLayout()
+        block_top = y
+        while True:
+            line = laid.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            line_h = line.height()
+            if allow_page_break and y + line_h > page_h - margin_b:
+                column += 1
+                boxes = self.column_boxes()
+                if column >= len(boxes):
+                    page += 1
+                    column = 0
+                y = margin_t
+                line.setLineWidth(width)
+            origin = self._page_origin(page)
+            align_x = line.x()
+            line.setPosition(QtCore.QPointF(origin.x() + left, origin.y() + y))
+            self._lines.append(
+                LaidLine(
+                    block_number=block.blockNumber(),
+                    start=block.position() + line.textStart(),
+                    length=line.textLength(),
+                    rect=QtCore.QRectF(
+                        origin.x() + left + align_x,
+                        origin.y() + y,
+                        max(line.naturalTextWidth(), 1),
+                        line_h,
+                    ),
+                    column=column,
+                    page=page,
+                    layout_width=width,
+                )
+            )
+            y += line_h
+        laid.endLayout()
+        origin = self._page_origin(page)
+        block_fmt = block.blockFormat()
+        if block_fmt.property(BORDER_TOP_PROPERTY):
+            self._rules.append(RuleLine(page, origin.x() + left, origin.x() + left + width, origin.y() + block_top - 2))
+        y += 8
+        if block_fmt.property(BORDER_BOTTOM_PROPERTY):
+            self._rules.append(RuleLine(page, origin.x() + left, origin.x() + left + width, origin.y() + y - 4))
+            y += 6
+        return y, page, column
+
+    def _column_widths_for_table(self, table, total_width: float) -> list[float]:
+        count = max(1, table.columns())
+        constraints = table.format().columnWidthConstraints()
+        widths: list[float] = []
+        if constraints and len(constraints) == count:
+            raw = []
+            for item in constraints:
+                if item.type() == QtGui.QTextLength.Type.PercentageLength:
+                    raw.append(total_width * float(item.rawValue()) / 100.0)
+                elif item.rawValue() > 0:
+                    raw.append(float(item.rawValue()))
+                else:
+                    raw.append(0)
+            if sum(raw) > 0:
+                scale = total_width / sum(raw)
+                widths = [max(48.0, value * scale) for value in raw]
+                extra = sum(widths) - total_width
+                if extra > 0 and widths:
+                    widths[-1] = max(48.0, widths[-1] - extra)
+        if len(widths) != count:
+            widths = [total_width / count] * count
+        return widths
+
+    def _layout_table(
+        self,
+        table,
+        left: float,
+        width: float,
+        page: int,
+        column: int,
+        y: float,
+        page_h: float,
+        margin_t: float,
+        margin_b: float,
+    ) -> tuple[float, int, int, QtGui.QTextBlock]:
+        widths = self._column_widths_for_table(table, width)
+        last_block = QtGui.QTextCursor(self._document).block()
+        for row in range(table.rows()):
+            row_height = 12.0
+            cell_blocks: list[list[QtGui.QTextBlock]] = []
+            for col in range(table.columns()):
+                cell = table.cellAt(row, col)
+                blocks = []
+                block = cell.firstCursorPosition().block()
+                last = cell.lastCursorPosition().block()
+                while block.isValid():
+                    blocks.append(block)
+                    last_block = block
+                    if block == last:
+                        break
+                    block = block.next()
+                cell_blocks.append(blocks)
+                height = 0.0
+                for block in blocks:
+                    laid = self._make_layout(block)
+                    laid.beginLayout()
+                    while True:
+                        line = laid.createLine()
+                        if not line.isValid():
+                            break
+                        line.setLineWidth(max(24.0, widths[col] - 8))
+                        height += line.height()
+                    laid.endLayout()
+                    height += 4
+                row_height = max(row_height, height + 8)
+            if y + row_height > page_h - margin_b:
+                column += 1
+                boxes = self.column_boxes()
+                if column >= len(boxes):
+                    page += 1
+                    column = 0
+                y = margin_t
+            x = left
+            for col, blocks in enumerate(cell_blocks):
+                cell_y = y + 2
+                for block in blocks:
+                    cell_y, _, _ = self._layout_paragraph(
+                        block,
+                        x + 4,
+                        max(24.0, widths[col] - 8),
+                        page,
+                        column,
+                        cell_y,
+                        page_h,
+                        margin_t,
+                        margin_b,
+                        False,
+                    )
+                x += widths[col]
+            y += row_height
+        y += 8
+        next_block = last_block.next()
+        return y, page, column, next_block
+
     def _relayout(self) -> None:
         self._lines = []
+        self._rules = []
         layout = self._layout_model
         page_w, page_h = self._page_size()
         margin_t = emu_to_px(layout.margin_top_emu) if layout else 96
@@ -203,71 +406,39 @@ class DocumentEditor(QtWidgets.QWidget):
         column = 0
         y = margin_t
         block = self._document.begin()
+        seen_tables: set[int] = set()
         while block.isValid():
-            text = block.text()
-            block_fmt = block.blockFormat()
-            char_fmt = block.charFormat()
-            iterator = block.begin()
-            if not iterator.atEnd() and iterator.fragment().isValid():
-                char_fmt = iterator.fragment().charFormat()
-            font = char_fmt.font()
-            if font.pointSizeF() <= 0:
-                font.setPointSizeF(11)
-            option = QtGui.QTextOption()
-            option.setAlignment(block_fmt.alignment())
-            option.setWrapMode(QtGui.QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-            laid = QtGui.QTextLayout(text, font)
-            laid.setTextOption(option)
-            formats = []
-            iterator = block.begin()
-            while not iterator.atEnd():
-                fragment = iterator.fragment()
-                if fragment.isValid():
-                    rng = QtGui.QTextLayout.FormatRange()
-                    rng.start = fragment.position() - block.position()
-                    rng.length = fragment.length()
-                    rng.format = fragment.charFormat()
-                    formats.append(rng)
-                iterator += 1
-            if formats:
-                laid.setFormats(formats)
-            laid.beginLayout()
-            while True:
-                box = boxes[column]
-                line = laid.createLine()
-                if not line.isValid():
-                    break
-                line.setLineWidth(box.width)
-                line_h = line.height()
-                if y + line_h > page_h - margin_b:
-                    column += 1
-                    if column >= len(boxes):
-                        page += 1
-                        column = 0
-                    y = margin_t
+            table = self._table_of(block)
+            if table is not None:
+                table_id = table.firstPosition()
+                if table_id not in seen_tables:
+                    seen_tables.add(table_id)
                     box = boxes[column]
-                    line.setLineWidth(box.width)
-                origin = self._page_origin(page)
-                align_x = line.x()
-                line.setPosition(QtCore.QPointF(origin.x() + box.left, origin.y() + y))
-                self._lines.append(
-                    LaidLine(
-                        block_number=block.blockNumber(),
-                        start=block.position() + line.textStart(),
-                        length=line.textLength(),
-                        rect=QtCore.QRectF(
-                            origin.x() + box.left + align_x,
-                            origin.y() + y,
-                            line.naturalTextWidth(),
-                            line_h,
-                        ),
-                        column=column,
-                        page=page,
+                    y, page, column, block = self._layout_table(
+                        table,
+                        box.left,
+                        box.width,
+                        page,
+                        column,
+                        y,
+                        page_h,
+                        margin_t,
+                        margin_b,
                     )
-                )
-                y += line_h
-            laid.endLayout()
-            y += 8
+                    continue
+            box = boxes[column]
+            y, page, column = self._layout_paragraph(
+                block,
+                box.left,
+                box.width,
+                page,
+                column,
+                y,
+                page_h,
+                margin_t,
+                margin_b,
+                True,
+            )
             block = block.next()
         self._pages = page + 1
         hint = self.sizeHint()
@@ -288,6 +459,7 @@ class DocumentEditor(QtWidgets.QWidget):
                 painter.setPen(QtGui.QPen(PAGE_BORDER))
                 painter.drawRect(page_rect)
                 self._paint_columns(painter, page, origin, page_h)
+            self._paint_rules(painter)
             self._paint_text(painter)
             self._paint_selection(painter)
             self._paint_caret(painter)
@@ -363,6 +535,11 @@ class DocumentEditor(QtWidgets.QWidget):
             painter.drawRect(QtCore.QRectF(origin.x() + box.right - 3, origin.y() + 10, 6, 14))
             painter.setPen(QtGui.QPen(COLUMN_GUIDE, 1, QtCore.Qt.PenStyle.DashLine))
 
+    def _paint_rules(self, painter: QtGui.QPainter) -> None:
+        painter.setPen(QtGui.QPen(QtGui.QColor("#1a1a1a"), 1.4))
+        for rule in self._rules:
+            painter.drawLine(QtCore.QPointF(rule.x1, rule.y), QtCore.QPointF(rule.x2, rule.y))
+
     def _paint_text(self, painter: QtGui.QPainter) -> None:
         block = self._document.begin()
         layouts: dict[int, QtGui.QTextLayout] = {}
@@ -414,7 +591,7 @@ class DocumentEditor(QtWidgets.QWidget):
             if not text_line.isValid():
                 break
             box = boxes[item.column]
-            text_line.setLineWidth(box.width)
+            text_line.setLineWidth(item.layout_width or box.width)
             origin = self._page_origin(item.page)
             text_line.setPosition(QtCore.QPointF(item.rect.x(), item.rect.y()))
         laid.endLayout()

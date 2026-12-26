@@ -70,6 +70,8 @@ Le correcteur reprend l'approche VISPA Language Services : moteur Hunspell via *
 - Listes à puces et listes numérotées
 - Barre de titre VISPA, avec réduire, agrandir et fermer
 - Conservation de la mise en page de section (format, marges) lors d'un aller-retour si elle n'est pas modifiée
+- Lecture du texte placé dans les tableaux, les contrôles de contenu et les zones de texte
+- Affichage des tableaux en colonnes, avec le nom à gauche et la réplique à droite
 - Orthographe hors ligne avec suggestions
 - Infobulles sur les boutons de la barre d'outils
 - Interface claire classique
