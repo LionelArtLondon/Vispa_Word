@@ -15,15 +15,38 @@ def _ensure_path() -> None:
         sys.path.insert(0, root)
 
 
+def _apply_windows_app_id() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Vispa.Word")
+    except Exception:
+        pass
+
+
+def _apply_app_icon(app) -> None:
+    from PySide6 import QtGui
+
+    from vispa_word.paths import icon_path
+
+    path = icon_path()
+    if path.is_file():
+        app.setWindowIcon(QtGui.QIcon(str(path)))
+
+
 def run_gui(open_path: str | None) -> int:
     from PySide6 import QtWidgets
 
     from vispa_word.main_window import LIGHT_QSS, MainWindow
 
+    _apply_windows_app_id()
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName("Vispa Word")
     app.setStyle("Fusion")
     app.setStyleSheet(LIGHT_QSS)
+    _apply_app_icon(app)
     window = MainWindow(open_path=open_path)
     window.show()
     return app.exec()
@@ -42,6 +65,7 @@ def run_headless(args: argparse.Namespace) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(LIGHT_QSS)
+    _apply_app_icon(app)
 
     window = MainWindow(open_path=args.open)
     if args.align:
